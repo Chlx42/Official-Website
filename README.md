@@ -19,7 +19,7 @@ npm run preview    # 预览构建产物
 
 上线顺序：
 
-1. 发布本文件，并应用 `northward-ops/nginx/northward.zone.conf` 中的 AASA 精确路由。当前官网走 Nginx；`vercel.json` 中也为 Vercel 部署配置了 JSON 响应头。HTTPS 地址必须直接返回 `200`、`Content-Type: application/json` 和本文件内容，不可跳转、返回 HTML 或要求登录。现有官网发布流程会一起打包 `.well-known` 目录。
+1. 发布本文件，并应用 `northward-ops/nginx/northward.zone.conf` 中的 AASA 精确路由。当前官网使用 Node SSR 与 Nginx，AASA 由 Nginx 精确路由直接返回，沿用主线已移除 Vercel 配置的部署方式。HTTPS 地址必须直接返回 `200`、`Content-Type: application/json` 和本文件内容，不可跳转、返回 HTML 或要求登录。现有官网发布流程会一起打包 `.well-known` 目录。
 2. 在 Apple Developer 为 `zone.northward.app` 启用 Associated Domains，更新并同步签名描述文件，再构建包含 `webcredentials:northward.zone` entitlement 的 App。当前 Fastlane `match` 使用 `readonly: true`，CI 不会自动更新描述文件。本仓库改动不修改 Apple 账号或线上配置。
 3. 核对签名包的 `application-identifier` 与 AASA 一致，且 `com.apple.developer.associated-domains` 包含该域名；若 App ID 前缀与团队标识不同，以实际签名值为准。待 Apple 关联缓存更新后，用启用密码自动填充的 iPhone 安装新版，验证登录后的密码保存和下次登录的自动填充。
 
@@ -46,7 +46,7 @@ App 的网页容器在文档启动时注入 `window.northwardTheme`，主题脚�
 - `src/features/tools/`：工具箱的 React 界面、计算、导入和查询逻辑。
 - `src/features/tools/content/`：工具箱中文文案、导航数据及相关常量，按工具划分；`tools.ts` 包含以 App 工具箱为基础扩充的 24 个导航链接及页面内容。个人课表与 App 内部邀请统计不在此页面实现。
 - `src/features/tools/data/classroom-data.json`：课表导入脚本生成的静态数据地址清单。
-- `src/features/tools/gpa.ts`：独立计算与录入校验逻辑，参考 [JLU-Toolkit](https://github.com/vinoxuan/JLU-Toolkit/blob/main/jlu_gpa_calculator.html) 的 `jida` 模式。每门课的学分绩点积先保留两位小数，再求学分加权平均，最终显示五位小数；未及格课程的学分仍计入总学分。
+- `src/features/tools/gpa.ts` 支持两种本科成绩换算规则。2025 级及以前沿用分段绩点。2026 级起先将成绩向下取整，低于 60 分计 0，60 分计 1.00，此后每分增加 0.10，90 分起计 4.00。两版均先将每门课的学分绩点积保留两位小数，再求学分加权平均，最终显示五位小数。未及格课程的学分仍计入总学分。旧版换算参考 [JLU-Toolkit](https://github.com/vinoxuan/JLU-Toolkit/blob/main/jlu_gpa_calculator.html) 的 `jida` 模式。
 - `src/components/ui/` 下的小写文件：通过 Tailwind 3 兼容的 `shadcn@2.3.0` CLI 生成的组件；别名及组件配置在 `components.json`。
 - `src/styles/react-pages.css`：仅作用于新布局的主题 token，避免影响现有首页。
 
@@ -56,7 +56,9 @@ App 的网页容器在文档启动时注入 `window.northwardTheme`，主题脚�
 
 可点击选择或拖入教务导出的 `.xlsx` 成绩表（最大 5 MB，最多 200 门数字成绩）。使用首个工作表，按列标题定位“课程名 / 课程名称”“总成绩 / 成绩”“课程性质 / 课程属性”“学分”，兼容列顺序调整、标题前的说明行和重复表头。文件在本地读取；Excel 解析代码只在选中文件后才下载，首页、其他工具及手动计算不会加载解析库。原成绩表不进入仓库或官网静态资源。
 
-**文字成绩只排除 GPA 计算，即使表内有对应的绩点也不计算，课程清单和分享图片仍正常展示原成绩。** 未出成绩和标记为无效的记录同样保留展示，并注明不计 GPA；只有文字或未出分记录的表格也能导入查看和分享。“仅必修 / 全部课程”只决定 GPA 计算范围，清单始终按 Excel 原顺序包含全部记录。数字成绩沿用吉大模式换算，超出 0—100 的成绩或不合法学分保留为可编辑项，需要修正后才展示所选范围的结果。重复修读记录按导入行保留，不擅自选择最高分或合并。每次导入默认回到“仅必修”；切换范围与课程编辑即时更新结果，课程性质和范围会随课程在本地保存。
+**文字成绩只排除 GPA 计算，即使表内有对应的绩点也不计算，课程清单和分享图片仍正常展示原成绩。** 未出成绩和标记为无效的记录同样保留展示，并注明不计 GPA；只有文字或未出分记录的表格也能导入查看和分享。“仅必修 / 全部课程”只决定 GPA 计算范围，清单始终按 Excel 原顺序包含全部记录。超出 0—100 的成绩或不合法学分保留为可编辑项，需要修正后才展示所选范围的结果。重复修读记录按导入行保留，不擅自选择最高分或合并。
+
+每次导入默认计算必修课，并按整份清单中最早的学年自动匹配换算规则。缺少可识别学年时默认沿用旧版。可以随时手动切换规则，也可恢复自动匹配。当前选择随清单在本地保存，计算说明与分享成绩单同步采用当前规则。
 
 点击“分享成绩单”可预览并保存一张 PNG 长图，按学期展示全部课程的成绩、性质、学分和绩点，摘要注明当前 GPA 计算范围；文字、未出分及无效记录保留展示并标记不计 GPA。分享不受清单折叠或“仅必修”筛选影响。课程学期可在清单中修改，未填写时归入“未标注学期”。
 
