@@ -5,7 +5,8 @@ import {
 	useSpring,
 	useTransform,
 } from "framer-motion";
-import { memo, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
+import type { PointerEvent, ReactNode, RefObject } from "react";
 import { FaApple, FaGooglePlay } from "react-icons/fa";
 import {
 	FiArrowRight,
@@ -214,69 +215,326 @@ const Phone = ({
 	</div>
 );
 
-const ProductGallery = ({ reduceMotion }: { reduceMotion: boolean | null }) => (
-	<div className="relative -mx-5 overflow-hidden sm:mx-0">
+// 原生滚动负责手势与吸附，卡片按距舞台中心的距离连续缩放和淡出。
+const ProductStageItem = ({
+	containerRef,
+	reduceMotion,
+	children,
+	sceneIndex,
+}: {
+	containerRef: RefObject<HTMLDivElement | null>;
+	reduceMotion: boolean | null;
+	children: ReactNode;
+	sceneIndex: number;
+}) => {
+	const itemRef = useRef<HTMLDivElement>(null);
+	const { scrollXProgress } = useScroll({
+		container: containerRef,
+		target: itemRef,
+		axis: "x",
+		offset: ["center end", "center start"],
+	});
+	const scale = useTransform(scrollXProgress, [0, 0.5, 1], [0.88, 1, 0.88]);
+	const opacity = useTransform(scrollXProgress, [0, 0.5, 1], [0.35, 1, 0.35]);
+
+	return (
 		<div
-			className="flex snap-x snap-proximity gap-5 overflow-x-auto overscroll-x-contain px-5 pb-8 [-ms-overflow-style:none] [scrollbar-width:none] sm:px-0 [&::-webkit-scrollbar]:hidden"
-			aria-label="向北 App 功能截图，可横向滚动查看更多"
+			ref={itemRef}
+			data-product-index={sceneIndex}
+			className="relative flex w-[min(78vw,340px)] shrink-0 snap-center snap-always lg:w-[340px] lg:snap-normal"
 		>
-			{productScenes.map((scene, index) => (
-				<motion.article
-					key={scene.image}
-					initial={reduceMotion ? { opacity: 1 } : { opacity: 0, y: 28 }}
-					whileInView={{ opacity: 1, y: 0 }}
-					viewport={{ once: true, amount: 0.2 }}
-					transition={{
-						...spring,
-						delay: reduceMotion ? 0 : staggerDelay(index, 0.04, 0.16),
-					}}
-					whileHover={
-						reduceMotion ? undefined : { y: -6, transition: springSnappy }
-					}
-					className="liquid-glass relative flex w-[min(84vw,340px)] shrink-0 snap-center flex-col overflow-hidden rounded-[2.25rem] border border-black/[0.045] px-6 pb-7 pt-8 sm:w-[340px] dark:border-white/[0.08]"
-				>
-					<div
-						className={`pointer-events-none absolute inset-x-[-15%] top-[-8%] h-[58%] rounded-full bg-gradient-to-b ${scene.accent} blur-[58px]`}
-						aria-hidden="true"
-					/>
-					<div className="relative mx-auto w-[88%] max-w-[270px]">
-						<Phone
-							src={scene.image}
-							alt={`向北 App ${scene.eyebrow}界面`}
-							width={scene.imageWidth}
-							height={scene.imageHeight}
-						/>
-					</div>
-					<div className="relative mt-8 border-t border-black/[0.08] pt-6 dark:border-white/[0.1]">
-						<div className="flex items-center justify-between gap-4">
-							<p className="text-xs font-semibold text-sky-700 dark:text-sky-300">
-								{scene.eyebrow}
-							</p>
-							<span className="text-[11px] tabular-nums text-neutral-400 dark:text-neutral-500">
-								{String(index + 1).padStart(2, "0")}
-							</span>
-						</div>
-						<h3 className="mt-3 text-2xl font-semibold leading-[1.08] tracking-[-0.04em] text-neutral-950 dark:text-white">
-							{scene.title}
-						</h3>
-						<p className="mt-4 text-sm leading-6 text-neutral-600 dark:text-neutral-300">
-							{scene.description}
-						</p>
-						<div className="mt-6 flex items-center gap-2 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
-							<span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
-							{scene.meta}
-						</div>
-					</div>
-				</motion.article>
-			))}
-			<div className="w-px shrink-0 sm:hidden" aria-hidden="true" />
+			<motion.div
+				style={{ scale: reduceMotion ? 1 : scale, opacity }}
+				className="flex w-full origin-center lg:!transform-none lg:!opacity-100"
+			>
+				{children}
+			</motion.div>
 		</div>
-		<div
-			className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#f5f5f7] to-transparent sm:w-16 dark:from-[#09090b]"
-			aria-hidden="true"
-		/>
-	</div>
-);
+	);
+};
+
+const ProductGallery = ({ reduceMotion }: { reduceMotion: boolean | null }) => {
+	const galleryRef = useRef<HTMLDivElement>(null);
+	const [canScrollRight, setCanScrollRight] = useState(false);
+	const [activeIndex, setActiveIndex] = useState(0);
+	const [dragging, setDragging] = useState(false);
+	const dragRef = useRef<{
+		pointerId: number;
+		startX: number;
+		scrollLeft: number;
+		lastTime: number;
+		lastScrollLeft: number;
+		velocity: number;
+	} | null>(null);
+	const momentumFrame = useRef<number | null>(null);
+
+	const stopMomentum = () => {
+		if (momentumFrame.current !== null) {
+			cancelAnimationFrame(momentumFrame.current);
+			momentumFrame.current = null;
+		}
+	};
+
+	const coast = (gallery: HTMLDivElement, initialVelocity: number) => {
+		if (
+			window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+			Math.abs(initialVelocity) < 0.06
+		)
+			return;
+		let velocity = Math.max(-2.4, Math.min(2.4, initialVelocity));
+		let position = gallery.scrollLeft;
+		let lastTime = performance.now();
+		// 按真实帧间隔积分指数阻尼，高刷新率下也保持相同的减速手感。
+		const tick = (time: number) => {
+			const elapsed = Math.min(time - lastTime, 64);
+			lastTime = time;
+			const decay = Math.exp(-elapsed / 220);
+			const limit = Math.max(0, gallery.scrollWidth - gallery.clientWidth);
+			position = Math.max(
+				0,
+				Math.min(limit, position + velocity * 220 * (1 - decay)),
+			);
+			gallery.scrollLeft = position;
+			velocity *= decay;
+			if (Math.abs(velocity) < 0.03 || position <= 0 || position >= limit) {
+				momentumFrame.current = null;
+				return;
+			}
+			momentumFrame.current = requestAnimationFrame(tick);
+		};
+		momentumFrame.current = requestAnimationFrame(tick);
+	};
+
+	useEffect(() => {
+		const gallery = galleryRef.current;
+		if (!gallery) return;
+		const mobile = window.matchMedia("(max-width: 1023px)");
+		let currentIndex = 0;
+		let viewportWidth = gallery.clientWidth;
+		const centeredLeft = (item: HTMLElement) =>
+			item.offsetLeft + (item.offsetWidth - gallery.clientWidth) / 2;
+		const centerRealItem = (index: number) => {
+			const item = gallery.querySelector<HTMLElement>(
+				`[data-product-index="${index}"]`,
+			);
+			if (item)
+				gallery.scrollTo({ left: centeredLeft(item), behavior: "instant" });
+		};
+		const update = () => {
+			setCanScrollRight(
+				gallery.scrollLeft + gallery.clientWidth < gallery.scrollWidth - 2,
+			);
+			if (mobile.matches) {
+				const items = Array.from(
+					gallery.querySelectorAll<HTMLElement>("[data-product-index]"),
+				);
+				const nearest = items.reduce<HTMLElement | null>(
+					(best, item) =>
+						!best ||
+						Math.abs(centeredLeft(item) - gallery.scrollLeft) <
+							Math.abs(centeredLeft(best) - gallery.scrollLeft)
+							? item
+							: best,
+					null,
+				);
+				if (nearest) {
+					currentIndex = Number(nearest.dataset.productIndex);
+					setActiveIndex(currentIndex);
+				}
+			}
+		};
+		const onScroll = update;
+		const initialize = () => {
+			if (mobile.matches) centerRealItem(currentIndex);
+			else gallery.scrollTo({ left: 0, behavior: "instant" });
+			update();
+		};
+		initialize();
+		mobile.addEventListener("change", initialize);
+		gallery.addEventListener("scroll", onScroll, { passive: true });
+		const observer = new ResizeObserver(() => {
+			if (gallery.clientWidth !== viewportWidth) {
+				viewportWidth = gallery.clientWidth;
+				if (mobile.matches) centerRealItem(currentIndex);
+			}
+			update();
+		});
+		observer.observe(gallery);
+		return () => {
+			if (momentumFrame.current !== null)
+				cancelAnimationFrame(momentumFrame.current);
+			dragRef.current = null;
+			mobile.removeEventListener("change", initialize);
+			gallery.removeEventListener("scroll", onScroll);
+			observer.disconnect();
+		};
+	}, []);
+
+	const startDrag = (event: PointerEvent<HTMLDivElement>) => {
+		stopMomentum();
+		if (event.pointerType !== "mouse" || event.button !== 0) return;
+		event.preventDefault();
+		const gallery = event.currentTarget;
+		dragRef.current = {
+			pointerId: event.pointerId,
+			startX: event.clientX,
+			scrollLeft: gallery.scrollLeft,
+			lastTime: performance.now(),
+			lastScrollLeft: gallery.scrollLeft,
+			velocity: 0,
+		};
+		gallery.setPointerCapture(event.pointerId);
+		setDragging(true);
+	};
+
+	const moveDrag = (event: PointerEvent<HTMLDivElement>) => {
+		const drag = dragRef.current;
+		if (!drag || drag.pointerId !== event.pointerId) return;
+		event.preventDefault();
+		const gallery = event.currentTarget;
+		gallery.scrollLeft = drag.scrollLeft - (event.clientX - drag.startX);
+		const now = performance.now();
+		const elapsed = now - drag.lastTime;
+		if (elapsed > 0) {
+			const velocity = (gallery.scrollLeft - drag.lastScrollLeft) / elapsed;
+			drag.velocity =
+				elapsed > 80 ? velocity : drag.velocity * 0.35 + velocity * 0.65;
+		}
+		drag.lastTime = now;
+		drag.lastScrollLeft = gallery.scrollLeft;
+	};
+
+	const endDrag = (event: PointerEvent<HTMLDivElement>) => {
+		const drag = dragRef.current;
+		if (drag?.pointerId !== event.pointerId) return;
+		dragRef.current = null;
+		setDragging(false);
+		if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+			event.currentTarget.releasePointerCapture(event.pointerId);
+		}
+		if (event.type === "pointerup" && performance.now() - drag.lastTime < 100) {
+			coast(event.currentTarget, drag.velocity);
+		}
+	};
+
+	return (
+		<div className="relative -mx-5 sm:mx-0">
+			<div
+				ref={galleryRef}
+				id="product-gallery"
+				tabIndex={0}
+				onWheelCapture={stopMomentum}
+				onKeyDownCapture={stopMomentum}
+				onPointerDown={startDrag}
+				onPointerMove={moveDrag}
+				onPointerUp={endDrag}
+				onPointerCancel={endDrag}
+				onLostPointerCapture={endDrag}
+				onDragStart={(event) => event.preventDefault()}
+				className={cn(
+					"relative flex select-none snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-[max(0px,calc((100%-min(78vw,340px))/2))] pb-8 pt-2 [-ms-overflow-style:none] [scrollbar-width:none] lg:gap-5 lg:px-0 lg:pt-0 [&::-webkit-scrollbar]:hidden",
+					dragging
+						? "lg:cursor-grabbing lg:snap-none"
+						: "lg:cursor-grab lg:snap-none",
+				)}
+				aria-label="向北 App 功能截图，可横向滚动查看更多"
+			>
+				{productScenes.map((scene, index) => {
+					return (
+						<ProductStageItem
+							key={scene.image}
+							sceneIndex={index}
+							containerRef={galleryRef}
+							reduceMotion={reduceMotion}
+						>
+							<article className="liquid-glass relative flex w-full flex-col overflow-hidden rounded-[2.25rem] border border-black/[0.045] px-6 pb-7 pt-8 dark:border-white/[0.08]">
+								<div
+									className={`pointer-events-none absolute inset-x-[-15%] top-[-8%] h-[58%] rounded-full bg-gradient-to-b ${scene.accent} blur-[58px]`}
+									aria-hidden="true"
+								/>
+								<div className="relative mx-auto w-[88%] max-w-[270px]">
+									<Phone
+										src={scene.image}
+										alt={`向北 App ${scene.eyebrow}界面`}
+										width={scene.imageWidth}
+										height={scene.imageHeight}
+									/>
+								</div>
+								<div className="relative mt-8 border-t border-black/[0.08] pt-6 dark:border-white/[0.1]">
+									<div className="flex items-center justify-between gap-4">
+										<p className="text-xs font-semibold text-sky-700 dark:text-sky-300">
+											{scene.eyebrow}
+										</p>
+										<span className="text-[11px] tabular-nums text-neutral-400 dark:text-neutral-500">
+											{String(index + 1).padStart(2, "0")}
+										</span>
+									</div>
+									<h3 className="mt-3 text-2xl font-semibold leading-[1.08] tracking-[-0.04em] text-neutral-950 dark:text-white">
+										{scene.title}
+									</h3>
+									<p className="mt-4 text-sm leading-6 text-neutral-600 dark:text-neutral-300">
+										{scene.description}
+									</p>
+									<div className="mt-6 flex items-center gap-2 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+										<span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+										{scene.meta}
+									</div>
+								</div>
+							</article>
+						</ProductStageItem>
+					);
+				})}
+			</div>
+			<nav
+				aria-label="产品截图分页"
+				className="flex justify-center gap-1 pb-4 lg:hidden"
+			>
+				{productScenes.map((scene, index) => {
+					const active = index === activeIndex;
+
+					return (
+						<button
+							key={scene.image}
+							type="button"
+							aria-label={`查看第 ${index + 1} 张产品截图`}
+							aria-current={active ? "step" : undefined}
+							aria-controls="product-gallery"
+							className="flex h-8 w-8 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0092ff]"
+							onClick={() => {
+								const gallery = galleryRef.current;
+								const item = gallery?.querySelector<HTMLElement>(
+									`[data-product-index="${index}"]`,
+								);
+								if (gallery && item)
+									gallery.scrollTo({
+										left:
+											item.offsetLeft +
+											(item.offsetWidth - gallery.clientWidth) / 2,
+										behavior: reduceMotion ? "instant" : "smooth",
+									});
+							}}
+						>
+							<span
+								className={cn(
+									"h-2 w-2 rounded-full transition-colors motion-reduce:transition-none",
+									active
+										? "bg-[#0092ff]"
+										: "bg-neutral-400/50 dark:bg-white/30",
+								)}
+							/>
+						</button>
+					);
+				})}
+			</nav>
+			{canScrollRight && (
+				<div
+					className="pointer-events-none absolute inset-y-0 right-0 hidden w-16 bg-gradient-to-l from-[#f5f5f7] to-transparent lg:block dark:from-[#09090b]"
+					aria-hidden="true"
+				/>
+			)}
+		</div>
+	);
+};
 
 const LandingPage = ({
 	title,
