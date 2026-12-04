@@ -6,7 +6,7 @@ import {
 	useTransform,
 } from "framer-motion";
 import { memo, useEffect, useRef, useState } from "react";
-import type { PointerEvent, ReactNode, RefObject } from "react";
+import type { PointerEvent, ReactNode } from "react";
 import { FaApple, FaGooglePlay } from "react-icons/fa";
 import {
 	FiArrowRight,
@@ -215,43 +215,30 @@ const Phone = ({
 	</div>
 );
 
-// 原生滚动负责手势与吸附，卡片按距舞台中心的距离连续缩放和淡出。
+// 卡片几何尺寸保持稳定，视觉层独立承担移动端的聚焦动画。
 const ProductStageItem = ({
-	containerRef,
-	reduceMotion,
 	children,
 	sceneIndex,
 }: {
-	containerRef: RefObject<HTMLDivElement | null>;
-	reduceMotion: boolean | null;
 	children: ReactNode;
 	sceneIndex: number;
-}) => {
-	const itemRef = useRef<HTMLDivElement>(null);
-	const { scrollXProgress } = useScroll({
-		container: containerRef,
-		target: itemRef,
-		axis: "x",
-		offset: ["center end", "center start"],
-	});
-	const scale = useTransform(scrollXProgress, [0, 0.5, 1], [0.88, 1, 0.88]);
-	const opacity = useTransform(scrollXProgress, [0, 0.5, 1], [0.35, 1, 0.35]);
-
-	return (
+}) => (
+	<div
+		data-product-index={sceneIndex}
+		className="product-stage-item relative flex w-[min(78vw,340px)] shrink-0 snap-center snap-always lg:w-[340px] lg:snap-normal"
+	>
 		<div
-			ref={itemRef}
-			data-product-index={sceneIndex}
-			className="relative flex w-[min(78vw,340px)] shrink-0 snap-center snap-always lg:w-[340px] lg:snap-normal"
+			data-stage-visual
+			style={{
+				opacity: sceneIndex === 0 ? 1 : 0.35,
+				transform: `translateZ(0) scale(${sceneIndex === 0 ? 1 : 0.88})`,
+			}}
+			className="product-stage-visual flex w-full origin-center lg:!transform-none lg:!opacity-100"
 		>
-			<motion.div
-				style={{ scale: reduceMotion ? 1 : scale, opacity }}
-				className="flex w-full origin-center lg:!transform-none lg:!opacity-100"
-			>
-				{children}
-			</motion.div>
+			{children}
 		</div>
-	);
-};
+	</div>
+);
 
 const ProductGallery = ({ reduceMotion }: { reduceMotion: boolean | null }) => {
 	const galleryRef = useRef<HTMLDivElement>(null);
@@ -309,62 +296,118 @@ const ProductGallery = ({ reduceMotion }: { reduceMotion: boolean | null }) => {
 		const gallery = galleryRef.current;
 		if (!gallery) return;
 		const mobile = window.matchMedia("(max-width: 1023px)");
+		const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+		const nativeTimeline =
+			CSS.supports("animation-timeline: view(inline)") &&
+			CSS.supports("view-timeline-name: --product-stage");
+		const items = Array.from(
+			gallery.querySelectorAll<HTMLElement>("[data-product-index]"),
+		);
+		let metrics: {
+			item: HTMLElement;
+			visual: HTMLElement;
+			center: number;
+			span: number;
+			focus: number;
+		}[] = [];
 		let currentIndex = 0;
 		let viewportWidth = gallery.clientWidth;
-		const centeredLeft = (item: HTMLElement) =>
-			item.offsetLeft + (item.offsetWidth - gallery.clientWidth) / 2;
-		const centerRealItem = (index: number) => {
-			const item = gallery.querySelector<HTMLElement>(
-				`[data-product-index="${index}"]`,
-			);
-			if (item)
-				gallery.scrollTo({ left: centeredLeft(item), behavior: "instant" });
+		let updateFrame: number | null = null;
+		let lastTime = performance.now();
+		let lastCanScrollRight: boolean | undefined;
+		let lastActiveIndex = 0;
+		const measure = () => {
+			viewportWidth = gallery.clientWidth;
+			metrics = items.map((item, index) => ({
+				item,
+				visual: item.querySelector<HTMLElement>("[data-stage-visual]")!,
+				center: item.offsetLeft + item.offsetWidth / 2,
+				span: (item.offsetWidth + viewportWidth) / 2,
+				focus: metrics[index]?.focus ?? (index === currentIndex ? 1 : 0),
+			}));
 		};
-		const update = () => {
-			setCanScrollRight(
-				gallery.scrollLeft + gallery.clientWidth < gallery.scrollWidth - 2,
-			);
-			if (mobile.matches) {
-				const items = Array.from(
-					gallery.querySelectorAll<HTMLElement>("[data-product-index]"),
-				);
-				const nearest = items.reduce<HTMLElement | null>(
-					(best, item) =>
-						!best ||
-						Math.abs(centeredLeft(item) - gallery.scrollLeft) <
-							Math.abs(centeredLeft(best) - gallery.scrollLeft)
-							? item
-							: best,
-					null,
-				);
-				if (nearest) {
-					currentIndex = Number(nearest.dataset.productIndex);
-					setActiveIndex(currentIndex);
-				}
+		const centerItem = (index: number) => {
+			const metric = metrics[index];
+			if (metric)
+				gallery.scrollTo({
+					left: metric.center - viewportWidth / 2,
+					behavior: "instant",
+				});
+		};
+		const update = (time: number, immediate = false) => {
+			const left = gallery.scrollLeft;
+			const canScrollRight = left + viewportWidth < gallery.scrollWidth - 2;
+			if (lastCanScrollRight !== canScrollRight) {
+				lastCanScrollRight = canScrollRight;
+				setCanScrollRight(canScrollRight);
 			}
+			const elapsed = Math.min(Math.max(time - lastTime, 0), 64);
+			lastTime = time;
+			if (!mobile.matches) return false;
+			const center = left + viewportWidth / 2;
+			let nearestDistance = Infinity;
+			let unsettled = false;
+			for (let index = 0; index < metrics.length; index++) {
+				const metric = metrics[index];
+				const distance = Math.abs(metric.center - center);
+				if (distance < nearestDistance) {
+					nearestDistance = distance;
+					currentIndex = index;
+				}
+				if (nativeTimeline) continue;
+				// 回退路径只读缓存几何信息；短阻尼在稀疏滚动事件之间补齐视觉帧。
+				const target = 1 - Math.min(1, distance / metric.span);
+				metric.focus =
+					immediate || reduced.matches
+						? target
+						: metric.focus +
+							(target - metric.focus) * (1 - Math.exp(-elapsed / 55));
+				if (Math.abs(target - metric.focus) > 0.001) unsettled = true;
+				else metric.focus = target;
+				const scale = reduced.matches ? 1 : 0.88 + 0.12 * metric.focus;
+				metric.visual.style.transform = `translateZ(0) scale(${scale})`;
+				metric.visual.style.opacity = `${reduced.matches ? 1 : 0.35 + 0.65 * metric.focus}`;
+			}
+			if (lastActiveIndex !== currentIndex) {
+				lastActiveIndex = currentIndex;
+				setActiveIndex(currentIndex);
+			}
+			return unsettled;
 		};
-		const onScroll = update;
+		const tick = (time: number) => {
+			updateFrame = null;
+			if (update(time)) updateFrame = requestAnimationFrame(tick);
+		};
+		const onScroll = () => {
+			if (updateFrame === null) updateFrame = requestAnimationFrame(tick);
+		};
 		const initialize = () => {
-			if (mobile.matches) centerRealItem(currentIndex);
+			measure();
+			gallery.dataset.stageNative = String(nativeTimeline && mobile.matches);
+			if (mobile.matches) centerItem(currentIndex);
 			else gallery.scrollTo({ left: 0, behavior: "instant" });
-			update();
+			update(performance.now(), true);
 		};
+		const onPreferenceChange = () => update(performance.now(), true);
 		initialize();
 		mobile.addEventListener("change", initialize);
+		reduced.addEventListener("change", onPreferenceChange);
 		gallery.addEventListener("scroll", onScroll, { passive: true });
 		const observer = new ResizeObserver(() => {
 			if (gallery.clientWidth !== viewportWidth) {
-				viewportWidth = gallery.clientWidth;
-				if (mobile.matches) centerRealItem(currentIndex);
+				measure();
+				if (mobile.matches) centerItem(currentIndex);
 			}
-			update();
+			update(performance.now(), true);
 		});
 		observer.observe(gallery);
 		return () => {
 			if (momentumFrame.current !== null)
 				cancelAnimationFrame(momentumFrame.current);
+			if (updateFrame !== null) cancelAnimationFrame(updateFrame);
 			dragRef.current = null;
 			mobile.removeEventListener("change", initialize);
+			reduced.removeEventListener("change", onPreferenceChange);
 			gallery.removeEventListener("scroll", onScroll);
 			observer.disconnect();
 		};
@@ -441,12 +484,7 @@ const ProductGallery = ({ reduceMotion }: { reduceMotion: boolean | null }) => {
 			>
 				{productScenes.map((scene, index) => {
 					return (
-						<ProductStageItem
-							key={scene.image}
-							sceneIndex={index}
-							containerRef={galleryRef}
-							reduceMotion={reduceMotion}
-						>
+						<ProductStageItem key={scene.image} sceneIndex={index}>
 							<article className="liquid-glass relative flex w-full flex-col overflow-hidden rounded-[2.25rem] border border-black/[0.045] px-6 pb-7 pt-8 dark:border-white/[0.08]">
 								<div
 									className={`pointer-events-none absolute inset-x-[-15%] top-[-8%] h-[58%] rounded-full bg-gradient-to-b ${scene.accent} blur-[58px]`}

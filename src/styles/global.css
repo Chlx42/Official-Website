@@ -2,3 +2,51 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* 产品舞台仅在移动端启用；背景模糊不随整张卡片逐帧重新合成。 */
+@media (max-width: 1023px) {
+	.product-stage-visual {
+		will-change: transform, opacity;
+		backface-visibility: hidden;
+	}
+
+	.product-stage-item .liquid-glass {
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+	}
+
+	#product-gallery[data-stage-native="true"] .product-stage-item {
+		view-timeline-name: --product-stage;
+		view-timeline-axis: inline;
+	}
+
+	#product-gallery[data-stage-native="true"] .product-stage-visual {
+		animation-name: product-stage-focus;
+		animation-duration: 1s;
+		animation-timing-function: linear;
+		animation-fill-mode: both;
+		animation-timeline: --product-stage;
+		animation-range: cover;
+	}
+
+	@keyframes product-stage-focus {
+		0%,
+		100% {
+			transform: translateZ(0) scale(0.88);
+			opacity: 0.35;
+		}
+		50% {
+			transform: translateZ(0) scale(1);
+			opacity: 1;
+		}
+	}
+}
+
+@media (max-width: 1023px) and (prefers-reduced-motion: reduce) {
+	#product-gallery .product-stage-visual {
+		animation: none !important;
+		transform: none !important;
+		opacity: 1 !important;
+		will-change: auto;
+	}
+}
