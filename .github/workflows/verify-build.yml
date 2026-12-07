@@ -32,6 +32,7 @@ jobs:
           cache: npm
       - name: Install, check and build
         run: |
+          echo "BUILD_NODE=$(node --version)" >> "$GITHUB_ENV"
           npm ci --include=dev --no-audit --no-fund
           npx --no-install astro check
           npm run test:share
@@ -49,6 +50,10 @@ jobs:
             echo 'Production package contains symbolic links' >&2
             exit 1
           fi
+      - name: Use production Node.js major for runtime checks
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
       - name: Verify Linux native dependency and packaged SSR
         working-directory: ${{ runner.temp }}/website-package
         run: |
@@ -96,6 +101,7 @@ jobs:
           }
           await writeFile(`${process.env.GITHUB_WORKSPACE}/artifacts/manifest.json`, JSON.stringify({
             source: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
+            buildNode: process.env.BUILD_NODE,
             platform: process.platform, arch: process.arch, node: process.version,
             glibc: process.report.getReport().header.glibcVersionRuntime,
             checks: ['astro check', 'test:share', 'test:tools', 'astro build', 'Linux sharp encode/decode', ...checks.map(([path]) => path)],
